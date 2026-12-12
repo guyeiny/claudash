@@ -33,3 +33,5 @@ How decisions were reached. Newest first within each section. `CLAUDE.md` holds 
 ## README
 
 - 2026-12-13: Guy asked to refresh the README and screenshots for the menu bar, usage sidebar and keyboard shortcut. Regenerated the three demo screenshots (the first pass came out all dark and mid fade-in, so the recipe now forces the colour scheme and reduced motion), added a menu bar crop `docs/menubar.png` from the running app, and documented Remaining/Used, Spend/Tokens, period cycling, Sleepers, compact/large text, card click, alerts, the shortcut and the DMG.
+- 2026-12-13: Repo renamed on GitHub to `claudash`. Guy asked to credit the original: README now says it is forked from yanivb-wix/claude-sessions-dashboard (the GitHub fork parent).
+- 2026-12-13: Guy asked to also credit israelio/claude-usage-widget: README says the quota code in `usage.py` is ported from it.

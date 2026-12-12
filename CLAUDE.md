@@ -33,7 +33,7 @@
 
 ## Usage sidebar
 
-- One overview of usage and sessions. israelio/claude-usage-widget was only the reference; nothing is linked to it. Design: `docs/superpowers/specs/2026-11-29-usage-sidebar-design.md`.
+- One overview of usage and sessions. The limits logic in `usage.py` is ported from israelio/claude-usage-widget (MIT), credited in the README; nothing links to it at runtime. Design: `docs/superpowers/specs/2026-11-29-usage-sidebar-design.md`.
 - `usage.py` (stdlib): `CostIndex` scans `~/.claude/projects/**/*.jsonl` (rglob, so subagent logs count), de-dups by `message.id:requestId`, re-reads only files whose size/mtime changed (cold scan ~2.6 s, rescans ~4 ms). It has a lock because the threaded server ran scans in parallel and `summary()` crashed.
 - `Limits` calls `/api/oauth/usage` and `/api/oauth/profile` with the token from `security find-generic-password -s "Claude Code-credentials" -w`. Never a direct Keychain read: that prompts.
 - Fetch gaps: 300 s while any registry session is `busy`, 900 s otherwise; 429 waits `max(Retry-After, 600 s)` because a short Retry-After let the 60 s polls hammer the endpoint; login, HTTP, network and bad-JSON errors back off 300 s. A failed `/profile` is silent and retried after a day, so it can't hide fresh usage. State is cached in `usage-cache.json` (git-ignored) so restarts don't refetch. Anthropic rate-limits this endpoint hard; don't shorten the gaps.

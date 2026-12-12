@@ -2,6 +2,9 @@
 
 A local web dashboard for every Claude session running on your Mac: Claude Code CLI sessions, background jobs and Claude Desktop chats.
 
+Forked from [yanivb-wix/claude-sessions-dashboard](https://github.com/yanivb-wix/claude-sessions-dashboard), which this repo builds on with the usage sidebar, the Mac menu bar app and more.
+The usage limits code in `usage.py` (reading the quota endpoint, pace verdicts and alerts) is ported to Python from [israelio/claude-usage-widget](https://github.com/israelio/claude-usage-widget).
+
 Each session is a card that reminds you what it was about. The card shows the first and latest asks, Claude's last reply, the git branch, Jira tickets, PRs, files edited and tools used. You can open, attach to, resume or close a session from its card.
 
 ![Dashboard grouped by project](docs/dashboard-light.png)
