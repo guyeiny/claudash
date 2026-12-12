@@ -45,7 +45,7 @@
 - Spend unit: the section heading is the switch, "Spend / Tokens", each word a button, the chosen one in the accent colour (`csd:spendUnit`). It flips Today, 7 days, the day bars, By project and the group headers; By model shows `tokenShare`. `spend` therefore carries `todayTokens`, `weekTokens` and `tokens` on each day and project. Tokens count all four kinds, cache reads included (as on the cards), so totals reach billions (`fmtTokens` has a `B` step). Cards show both. Rejected: a small `$ · Tokens` pair at the heading's edge, because it went unnoticed.
 - Layout: the sidebar is a fixed 300px column that never stacks, and `body` has `min-width: 960px`, because stacking stretched the usage boxes full width. It sticks under the header via `--head-h`, set by a ResizeObserver because the header wraps to two rows near 960px.
 - Removed on purpose: the "Started with" block and the asks/tools/files `<details>` row; from the usage app, the pace chart, token table, Usage window, CSV export, widgets, digests, quiet hours and self-update.
-- Known gaps: card cost leaves out subagent logs (cards don't sum to the sidebar); the countdown can go negative while offline; the menu bar picks windows by position, not id; README screenshots show the old layout.
+- Known gaps: card cost leaves out subagent logs (cards don't sum to the sidebar); the countdown can go negative while offline; the menu bar picks windows by position, not id.
 
 ## Toolbar
 

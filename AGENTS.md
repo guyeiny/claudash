@@ -36,12 +36,14 @@ python3 -c "import re;open('/tmp/page.js','w').write(re.search(r'<script>(.*)</s
 - Regenerate the README screenshots from a demo server (`PORT=8790 python3 server.py --demo --no-open`). The `?group=` URL parameter picks the grouping:
   ```sh
   C="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-  shot() { "$C" --headless=new --user-data-dir="/tmp/csd-shot-$1" --hide-scrollbars --force-device-scale-factor=2 \
-    --window-size=1440,1180 --virtual-time-budget=4000 $3 --screenshot="docs/$1.png" "http://127.0.0.1:8790/$2"; }
-  shot dashboard-light "?group=project"
-  shot dashboard-dark  "?group=project" --blink-settings=preferredColorScheme=0
-  shot dashboard-status "?group=status"
+  shot() { rm -rf "/tmp/csd-shot-$1"; "$C" --headless=new --user-data-dir="/tmp/csd-shot-$1" --hide-scrollbars --force-device-scale-factor=2 \
+    --force-prefers-reduced-motion --window-size=1440,1180 --virtual-time-budget=6000 \
+    --blink-settings=preferredColorScheme=$3 --screenshot="docs/$1.png" "http://127.0.0.1:8790/$2"; }
+  shot dashboard-light "?group=project" 1
+  shot dashboard-dark  "?group=project" 0
+  shot dashboard-status "?group=status" 1
   ```
+  Force the colour scheme (headless Chrome follows the system appearance) and reduced motion (otherwise cards are caught mid fade-in). `docs/menubar.png` is a `screencapture -R` crop of the running app's status item (its position: `osascript` → `position of menu bar item 1 of menu bar 2` of process `ClaudeSessionsDashboard`).
 - There is no test suite. Verify by importing `server` and calling its functions, and by loading the page in a browser.
 - **The server must be restarted after editing `server.py`.** `index.html` is re-read on every request, so a page reload is enough for UI changes. The token changes on every restart, so an old open tab gets `403` on actions until it is reloaded.
 - **Do not click Open, Attach or Close on real sessions while testing.** Open steals focus or creates Orca tabs in the user's workspace, and Close kills the user's live sessions. Test the logic by calling the helpers (`orca_handle(s)`, `attach_running(job)` and so on) instead.
