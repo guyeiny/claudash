@@ -23,12 +23,16 @@ Each session is a card that reminds you what it was about. The card shows the fi
 
 - **Cards grouped by project**, status (working / idle / stale / ended), app (CLI / Desktop / background), or age since last activity (0–12 h / 12–24 h / 1–3 days / 3+ days; oldest first, click Age again to reverse). Groups collapse and expand (Alt-click a group to collapse or expand them all), and your choice is remembered.
 - **Where it lives:** each card shows the session's working folder; Desktop "No folder" chats show their sidebar section, or their environment if they have none.
-- **Usage sidebar:** your Claude limits (5-hour, weekly and per-model weekly, each with a pace verdict and reset countdown), today's and the last 7 days' cost with a daily chart, cost by project and by model, and your plan.
+- **Usage sidebar:** your Claude limits (5-hour, weekly and per-model weekly, each with a pace verdict and reset countdown), shown as used or remaining (click **Remaining / Used**). Below them, today's and the last 7 days' spend with a daily chart, spend by project and by model, and your plan. Click **Spend / Tokens** to count tokens instead of dollars, and click any orange period label to cycle Today → 7 → 30 days.
+- **Menu bar and alerts (Mac app):** the menu bar shows your 5-hour and weekly usage next to a gauge, and a notification fires at 50, 75 and 90 % or when a window is on pace to run out.
 - **Cost on every card and project:** each session shows its cost and tokens; each project group shows its 7-day cost. Costs are API-equivalent estimates from a fixed price table, not your bill.
 - **Context at a glance:** latest ask, Claude's last reply, git branch, Jira tickets and PRs.
 - **One-click Open** that goes to the exact Orca tab or Claude Desktop chat, attaches to headless background jobs, or resumes ended sessions (see below).
 - **Close** with an in-card confirmation.
 - **Search** across asks, replies, files, branches, tickets and PRs. Press `/` to focus it.
+- **Sleepers:** Claude Desktop puts idle chats to sleep; the Sleepers toggle shows them too, and opening one wakes it.
+- **Compact and larger text:** toolbar buttons hide the asks and replies on each card, or enlarge the cards and sidebar.
+- **Click a card** to do what its main button does (Open, Attach or Resume).
 - **Live updates** every 10 seconds, with animations only for sessions that are new.
 
 ## Run
@@ -84,6 +88,15 @@ Python 3 standard library only, macOS only.
 ./mac-app/build.sh   # builds build/Claude Sessions Dashboard.app
 ```
 
-The app bundles the server, starts it when opened, and shows the dashboard in its own window. Drag it to `/Applications` to keep it. Rebuild after changing `server.py` or `index.html`.
+```sh
+./mac-app/make-dmg.sh   # also builds build/Claude Sessions Dashboard.dmg
+```
 
-It lives in the menubar: closing the window (Cmd-W) hides it along with its Dock icon, and clicking the gauge icon in the menubar brings it back. Right-click the icon and choose **Set Shortcut…** to pick a global key combination that shows or hides the dashboard from any app.
+The app bundles the server, starts it when opened, and shows the dashboard in its own window. Drag it to `/Applications` to keep it. Rebuild after changing `server.py`, `usage.py` or `index.html`. It is ad-hoc signed, so on another Mac open it the first time with right-click → Open.
+
+<img src="docs/menubar.png" alt="Menu bar item: gauge with 5-hour and weekly usage" width="112">
+
+- **Menu bar:** the gauge shows 5-hour · weekly usage, updated every minute, and follows the sidebar's Remaining / Used choice. Click it to show or hide the window; right-click for Show/Hide, Set Shortcut…, Reload and Quit.
+- **Hides, doesn't quit:** closing the window (Cmd-W) hides it along with its Dock icon; the server keeps running. Quit from the menu bar menu.
+- **Keyboard shortcut:** right-click the gauge, choose **Set Shortcut…** and press a key with ⌘, ⌥ or ⌃ (Esc cancels). That combination then shows or hides the dashboard from any app. No Accessibility permission is needed.
+- **Notifications:** usage alerts arrive as macOS notifications, each only once.
