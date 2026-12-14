@@ -29,6 +29,7 @@ How decisions were reached. Newest first within each section. `CLAUDE.md` holds 
 
 - **2026-11-30 · DMG with a drawn background.** Guy asked for a DMG with a background based on what the app does, not too busy. Picked hdiutil + Finder AppleScript (create-dmg not installed, no new dependency) and a background drawn in Swift like the icon: warm paper, the icon's gauge arc bending from the app to Applications as the arrow, one hint line. Light, not dark, because Guy's Mac is in light mode and Finder's label colour doesn't follow the background. First build: Finder kept its own window size and the bounds didn't count the title bar, so the hint was cut off; fixed by setting bounds again after a reopen and adding 28 pt. Verified by mounting the DMG and screenshotting the window. Not checked: dark mode, another Mac.
 - **2026-11-30 · Build vs build release.** Guy: "build" builds just the app, "build release" builds the DMG too. Signing to be discussed later.
+- **2026-12-14 · Dock click reopens the window.** Guy reported that clicking the Dock icon with the window closed showed the running dot but no window. Cause: no `applicationShouldHandleReopen`, so the reopen event only activated the hidden app. Added it, calling `showDashboard()`. Verified by hiding through the status item and sending `open` (the same reopen event): window back, app frontmost. Not tried: a real Dock click.
 
 ## README
 
