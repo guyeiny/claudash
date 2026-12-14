@@ -258,6 +258,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     func windowShouldClose(_ sender: NSWindow) -> Bool { hideDashboard(); return false }
 
+    // A Dock click (pinned icon) on the hidden app only activates it; bring the window back.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showDashboard(); return false
+    }
+
     var savedShortcut: (code: UInt32, mods: NSEvent.ModifierFlags, char: String)? {
         let d = UserDefaults.standard
         guard let ch = d.string(forKey: "shortcutChar") else { return nil }
