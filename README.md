@@ -88,14 +88,14 @@ Python 3 standard library only, macOS only.
 ## Mac app
 
 ```sh
-./mac-app/build.sh   # builds build/Claude Sessions Dashboard.app
+./mac-app/build.sh   # builds build/Claude Sessions Dashboard.app and installs it in /Applications
 ```
 
 ```sh
 ./mac-app/make-dmg.sh   # also builds build/Claude Sessions Dashboard.dmg
 ```
 
-The app bundles the server, starts it when opened, and shows the dashboard in its own window. Drag it to `/Applications` to keep it. Rebuild after changing `server.py`, `usage.py` or `index.html`. It is ad-hoc signed, so on another Mac open it the first time with right-click → Open.
+The app bundles the server, starts it when opened, and shows the dashboard in its own window. `build.sh` installs it in `/Applications`, quitting a running copy first and reopening it afterwards; from the DMG, drag it there. Run it from `/Applications`: on macOS 27, menu bar managers such as Ice hide the gauge of an app that runs from any other folder. Rebuild after changing `server.py`, `usage.py` or `index.html`. It is ad-hoc signed, so on another Mac open it the first time with right-click → Open.
 
 <img src="docs/menubar.png" alt="Menu bar item: gauge with 5-hour and weekly usage" width="112">
 
