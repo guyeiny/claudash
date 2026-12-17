@@ -20,7 +20,7 @@ Branch on `sys.platform == "win32"` inside the existing functions; no separate W
 | `host_app(pid)`: walks parents with `ps -o ppid=` | `ParentProcessId` from the same CIM query; host is the parent's exe name (`WindowsTerminal.exe`, `Code.exe`, `claude.exe`...). |
 | `DESKTOP_DIR` = `~/Library/Application Support/Claude` | `%APPDATA%\Claude` (verify; may be `%LOCALAPPDATA%`). Same JSON files expected: `claude_desktop_config.json`, `ccd-session-presets.json`, `claude-code-sessions/`. |
 | `SCRATCH` (Desktop "No folder" sessions) | Find the Windows scratch-workspaces path. |
-| `usage.read_token()`: `security find-generic-password` | Claude Code on Windows is expected to keep `~/.claude/.credentials.json` with the same `claudeAiOauth.accessToken` shape. Verify, then read the file. |
+| `usage.read_token()`: `security find-generic-password` | `~/.claude/.credentials.json` (`claudeAiOauth.accessToken`, a CLI signed in from a terminal); else Claude Desktop's own sealed token cache (`win_desktop_token`). Done. |
 | `subprocess.run(["open", url])`, `open -a Claude` | `os.startfile(url)`; `claude://code/continue?session=…` should work through the registered handler. |
 | Terminal.app / iTerm AppleScript tab focus | Dropped. Open brings the host app forward at best (or just reports the host). |
 | `launch_in_terminal` (Resume / Attach) | `wt.exe -d <cwd> cmd /k <command>` when Windows Terminal exists, else `cmd /c start`. Quote with `subprocess.list2cmdline`, never string-joined. |
@@ -53,7 +53,10 @@ Mirror the Mac app's behaviour (see `CLAUDE.md` → Mac app), with these Windows
 ## Open questions (verify in the VM)
 
 - Where Claude Desktop keeps its state on Windows, and whether the formats match.
-- Where Claude Code keeps credentials on Windows.
 - How `~/.claude/projects/` slugs Windows paths.
 - Whether `~/.claude/sessions/<pid>.json` exists on Windows with the same fields.
 - How fast the batched process query is with ~20 sessions.
+
+### Answers (Windows 11 ARM VM, Claude Desktop 19.28495 Store build, Claude Code 2.1.347)
+
+- **Credentials**: on a machine signed in only through Desktop, `~/.claude/.credentials.json` holds just `mcpOAuth`, and Desktop hands Claude Code its login in memory (no env var), so the Mac-style read found nothing and Limits stayed empty while the Mac showed numbers. Desktop keeps its tokens in `Claude-Data\claude_<id>\config.json` `oauth:tokenCacheV2`, sealed by Electron safeStorage (`v10` + nonce + AES-256-GCM, key DPAPI-wrapped in `Local State`). `win_desktop_token` unwraps it with ctypes (crypt32 + bcrypt, still stdlib) and takes the unexpired `user:profile` token, preferring the `user:sessions:claude_code` one; it returns the same numbers as the Mac (checked 2026-12-17: HTTP 200). Desktop refreshes the token itself; we only read it on each fetch. The CLI file still wins when it has a login. Not yet checked: a CLI signed in from a terminal.
