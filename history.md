@@ -39,6 +39,10 @@ How decisions were reached. Newest first within each section. `CLAUDE.md` holds 
 
 - **2026-12-17 · Plan and branch.** Guy asked what a Windows build would take. Plan: port the macOS-only calls in `server.py`/`usage.py` (`ps`, AppleScript, `open`, Keychain token, Desktop paths), a C# WebView2 tray wrapper in place of the Swift app, the embeddable Python bundled, zip or Inno Setup packaging. Guy set up a Windows 11 ARM VM in UTM with Claude Desktop; winget's msstore source failed with a certificate error, so Python came from the python.org installer. Considered driving the VM over SSH from the Mac session; rejected for the main work because SSH can't see the tray app or the window, so the port is built in a Claude session inside the VM. Plan written to `docs/windows-port.md` on the new `windows-build` branch from main.
 
+## Groups
+
+- **2026-12-17 · Open a project's folder from its group header.** Asked for from the Windows session: each project group header gets a button that opens the folder in Explorer or Finder (`reveal_folder()`, `/api/reveal/<pid>`). First a bare icon; made bigger, accent coloured and labelled ("Explorer" / "Finder") because it went unnoticed. Built and looked at on the Mac: the Finder chip shows on every project group. Clicking it was not tested on the Mac.
+
 ## README
 
 - 2026-12-13: Guy asked to refresh the README and screenshots for the menu bar, usage sidebar and keyboard shortcut. Regenerated the three demo screenshots (the first pass came out all dark and mid fade-in, so the recipe now forces the colour scheme and reduced motion), added a menu bar crop `docs/menubar.png` from the running app, and documented Remaining/Used, Spend/Tokens, period cycling, Sleepers, compact/large text, card click, alerts, the shortcut and the DMG.
