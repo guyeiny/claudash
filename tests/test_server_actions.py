@@ -33,5 +33,28 @@ class AsleepOpenTests(unittest.TestCase):
         self.assertIn("Morning", body["message"])
 
 
+class RevealFolderTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.mkdtemp()
+
+    def test_windows_opens_explorer(self):
+        with mock.patch.object(server, "WIN", True), mock.patch("os.startfile", create=True) as start:
+            self.assertEqual(server.reveal_folder({"cwd": self.tmp}), "Opened in Explorer")
+        start.assert_called_once_with(self.tmp)
+
+    def test_mac_opens_finder(self):
+        with mock.patch.object(server, "WIN", False), mock.patch("subprocess.run") as run:
+            self.assertEqual(server.reveal_folder({"cwd": self.tmp}), "Opened in Finder")
+        run.assert_called_once_with(["open", self.tmp])
+
+    def test_missing_or_scratch_folder_opens_nothing(self):
+        with mock.patch("os.startfile", create=True) as start, mock.patch("subprocess.run") as run:
+            for cwd in ("", self.tmp + "-gone", self.tmp + server.SCRATCH + "x"):
+                self.assertEqual(server.reveal_folder({"cwd": cwd}), "No folder to open")
+        start.assert_not_called()
+        run.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

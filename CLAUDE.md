@@ -24,6 +24,11 @@
 - DMG: `./mac-app/make-dmg.sh` runs `build.sh`, then builds `build/Claude Sessions Dashboard.dmg` (hdiutil + a Finder AppleScript, no create-dmg). Background from `make-dmg-background.swift` (1x+2x TIFF, 660×400): paper colour with the icon's green/amber/red gauge arc as the drag arrow. Icon positions in the script must match the arc. Bounds add 28 pt for the title bar, and are set twice because Finder drops them on the first pass. Light background because Finder label colour follows the system appearance, not the picture. Needs Automation permission for Finder; ad-hoc signed only, so other Macs need right-click → Open.
 - Testing it: `osascript` via System Events can read or click the status item (`menu bar item 1 of menu bar 2` of process `ClaudeSessionsDashboard`; check its numbers with a `screencapture -R` crop) and press keys; `lsappinfo info -only ApplicationType` shows `Foreground` vs `UIElement`. Make sure the dashboard is frontmost before sending Cmd-W.
 
+## Windows port (`windows-build` branch)
+
+- In progress; the plan, order and open questions are in `docs/windows-port.md`. Developed and tested in a Windows 11 ARM VM (UTM) because the wrapper's tray, window and notifications can't be checked from the Mac. A Mac session reruns the tests and `build.sh` on the branch so shared `server.py` keeps working on macOS.
+- Platform differences go behind `sys.platform` checks inside the existing functions, not a forked server. Still stdlib only.
+
 ## Grouping
 
 - Age groups (`AGE` in `index.html`) bucket by time since `updatedAt` (else `startedAt`): 0–12 h, 12–24 h, 1–3 days, 3+ days. Ended sessions are bucketed by age too, not split out.
@@ -64,6 +69,8 @@
 ## Groups
 
 - Alt-clicking a group header applies that group's new collapsed/expanded state to every group (any grouping mode).
+- Project groups have an "Explorer" / "Finder" chip (folder icon + label, accent coloured so it stands out) after the path (`.reveal`, a `span role="button"` because it sits inside the header `<button>`): it POSTs `/api/reveal/<pid>` for the group's first session, and `reveal_folder()` opens that session's cwd in Explorer (`os.startfile`) or Finder (`open`). None on the Desktop scratch group, whose sessions don't share a folder.
+- Project names: `~` + the path relative to home; a folder outside home (`C:\src\…`) is its full path.
 
 ## Cards
 

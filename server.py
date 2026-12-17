@@ -9,6 +9,7 @@ import re
 import os
 import secrets
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -19,6 +20,7 @@ from pathlib import Path
 
 import usage
 
+WIN = sys.platform == "win32"
 HOME = Path.home()
 SESSIONS_DIR = HOME / ".claude" / "sessions"
 PROJECTS_DIR = HOME / ".claude" / "projects"
@@ -29,14 +31,96 @@ TAIL_BYTES = 3_000_000
 ORCA_BIN = "/Applications/Orca.app/Contents/Resources/bin/orca"
 ATTACH_TABS = HERE / "attach-tabs.json"  # jobId -> Orca tab opened by Attach
 ORCA_HOOKS = HOME / "Library" / "Application Support" / "orca" / "agent-hooks" / "last-status.json"
-DESKTOP_DIR = HOME / "Library" / "Application Support" / "Claude"  # Claude Desktop's own state (read-only)
-SCRATCH = "/Library/Application Support/Claude/scratch-workspaces/"  # Desktop "No folder" sessions
+
+
+def desktop_dir(env=os.environ):
+    """Claude Desktop's own state (read-only). On Windows the Store build keeps it in
+    %LOCALAPPDATA%\\Claude-Data\\claude_<package id>\\; older builds used %APPDATA%\\Claude."""
+    if not WIN:
+        return HOME / "Library" / "Application Support" / "Claude"
+    local = Path(env.get("LOCALAPPDATA") or HOME / "AppData" / "Local")
+    hits = sorted(local.glob("Claude-Data/claude_*/claude_desktop_config.json"))
+    return hits[0].parent if hits else Path(env.get("APPDATA") or HOME / "AppData" / "Roaming") / "Claude"
+
+
+DESKTOP_DIR = desktop_dir()
+# Desktop "No folder" sessions run in a scratch folder under Desktop's state
+SCRATCH = (str(DESKTOP_DIR / "scratch-workspaces") + os.sep if WIN
+           else "/Library/Application Support/Claude/scratch-workspaces/")
 COSTS = usage.CostIndex(PROJECTS_DIR)  # API-equivalent cost per transcript, rescanned incrementally
 LIMITS = usage.Limits(HERE / "usage-cache.json")  # Anthropic usage endpoint, fetched at most every 5/15 min
 
 
+if WIN:
+    import ctypes
+    from ctypes import wintypes
+
+    class _ProcessEntry(ctypes.Structure):  # PROCESSENTRY32W
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", wintypes.LONG), ("dwFlags", wintypes.DWORD),
+                    ("szExeFile", wintypes.WCHAR * 260)]
+
+    class _UnicodeString(ctypes.Structure):
+        _fields_ = [("Length", ctypes.c_ushort), ("MaximumLength", ctypes.c_ushort), ("Buffer", ctypes.c_void_p)]
+
+    _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    _k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    _k32.Process32FirstW.argtypes = _k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessEntry)]
+    _k32.OpenProcess.restype = wintypes.HANDLE
+    _k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _ntdll = ctypes.WinDLL("ntdll")
+    _ntdll.NtQueryInformationProcess.restype = ctypes.c_long
+    _ntdll.NtQueryInformationProcess.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG,
+                                                 ctypes.POINTER(wintypes.ULONG)]
+    _INVALID_HANDLE = ctypes.c_void_p(-1).value
+
+
+def win_processes():
+    """{pid: (parent pid, exe name)} from one Toolhelp snapshot: a few ms, where one PowerShell
+    Get-CimInstance call costs ~1.5 s."""
+    snap = _k32.CreateToolhelp32Snapshot(2, 0)  # TH32CS_SNAPPROCESS
+    if not snap or snap == _INVALID_HANDLE:
+        return {}
+    out, e = {}, _ProcessEntry()
+    e.dwSize = ctypes.sizeof(e)
+    try:
+        ok = _k32.Process32FirstW(snap, ctypes.byref(e))
+        while ok:
+            out[e.th32ProcessID] = (e.th32ParentProcessID, e.szExeFile)
+            ok = _k32.Process32NextW(snap, ctypes.byref(e))
+    finally:
+        _k32.CloseHandle(snap)
+    return out
+
+
+def win_cmdline(pid):
+    """A process's command line (ProcessCommandLineInformation, Windows 8.1+), or "" if it can't be read."""
+    h = _k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return ""
+    try:
+        size = wintypes.ULONG(0)
+        _ntdll.NtQueryInformationProcess(h, 60, None, 0, ctypes.byref(size))  # asks for the buffer size
+        if not size.value:
+            return ""
+        buf = ctypes.create_string_buffer(size.value)
+        if _ntdll.NtQueryInformationProcess(h, 60, buf, size.value, ctypes.byref(size)) != 0:
+            return ""
+        s = _UnicodeString.from_buffer(buf)  # its Buffer points into buf
+        return ctypes.wstring_at(s.Buffer, s.Length // 2) if s.Buffer else ""
+    finally:
+        _k32.CloseHandle(h)
+
+
 def ps_info(pid):
     """Return (tty, command) for a live pid, or None."""
+    if WIN:  # Windows has no ttys
+        procs = win_processes() if isinstance(pid, int) and pid > 0 else {}
+        return ("", win_cmdline(pid) or procs[pid][1]) if pid in procs else None
     try:
         out = subprocess.run(["ps", "-o", "tty=,command=", "-p", str(pid)],
                              capture_output=True, text=True).stdout.strip()
@@ -48,8 +132,34 @@ def ps_info(pid):
     return tty.strip(), cmd.strip()
 
 
+# Windows processes between a session and the app hosting it (shells, the CLI itself), and
+# processes that mean there is no hosting app above.
+WIN_PASS_THROUGH = {"claude.exe", "node.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "bash.exe", "sh.exe",
+                    "wsl.exe", "wslhost.exe", "conhost.exe", "openconsole.exe"}
+WIN_NO_HOST = {"explorer.exe", "svchost.exe", "services.exe", "wininit.exe", "winlogon.exe"}
+
+
+def win_host(pid, procs):
+    """The exe name, without .exe, of the first ancestor of pid that isn't a shell: the terminal or
+    editor hosting the session (WindowsTerminal, Code ...). A dead parent's pid can be reused, so
+    this can name the wrong app after a parent exits."""
+    seen = 0
+    while pid in procs and seen < 30:
+        seen += 1
+        pid = procs[pid][0]
+        name = procs.get(pid, (0, ""))[1].lower() if pid else ""  # pid 0 is the idle process
+        if not name or name in WIN_NO_HOST:
+            return None
+        if name not in WIN_PASS_THROUGH:
+            return procs[pid][1][:-4] if name.endswith(".exe") else procs[pid][1]
+    return None
+
+
 def host_app(pid):
-    """Walk up the process tree to the first .app bundle (the terminal hosting the session)."""
+    """Walk up the process tree to the first .app bundle (the terminal hosting the session).
+    On Windows: the hosting exe's name (see win_host)."""
+    if WIN:
+        return win_host(pid, win_processes())
     seen = 0
     while pid and pid > 1 and seen < 30:
         seen += 1
@@ -64,9 +174,14 @@ def host_app(pid):
     return None
 
 
+def project_slug(cwd):
+    """Claude Code's folder name under ~/.claude/projects: every non-alphanumeric character becomes "-"
+    (C:\\Users\\me\\code → C--Users-me-code on Windows)."""
+    return "".join(c if c.isalnum() else "-" for c in cwd)
+
+
 def transcript_path(cwd, session_id):
-    slug = "".join(c if c.isalnum() else "-" for c in cwd)
-    p = PROJECTS_DIR / slug / f"{session_id}.jsonl"
+    p = PROJECTS_DIR / project_slug(cwd) / f"{session_id}.jsonl"
     if p.exists():
         return p
     hits = list(PROJECTS_DIR.glob(f"*/{session_id}.jsonl"))
@@ -169,7 +284,7 @@ def summarize(path, cwd=""):
     res["asks"] = [clip(a, 220) for a in asks[-4:]][::-1]
     res["last"] = res["asks"][0] if res["asks"] else None
     res["reply"] = clip(res["reply"], 500) if res["reply"] else None
-    prefix = cwd.rstrip("/") + "/"
+    prefix = cwd.rstrip("/\\") + os.sep
     res["files"] = [f[len(prefix):] if f.startswith(prefix) else f.replace(str(HOME), "~")
                     for f in list(files)[::-1][:8]]
     res["prs"] = list(dict.fromkeys(reversed(prs)))[:4]  # only PRs you or Claude mentioned, newest first
@@ -184,8 +299,11 @@ def project_of(cwd, entrypoint):
     if SCRATCH in cwd:
         return "Claude Desktop · scratch"
     home = str(HOME)
-    rel = cwd[len(home):].lstrip("/") if cwd.startswith(home) else cwd
-    return "~/" + rel if rel else "~"
+    # normcase: Windows paths compare case-insensitively (a no-op on macOS)
+    if not os.path.normcase(cwd).startswith(os.path.normcase(home)):
+        return cwd  # outside home (C:\src\… on Windows, /opt/… on macOS): the path itself, without "~"
+    rel = cwd[len(home):].lstrip("/\\")
+    return "~" + os.sep + rel if rel else "~"
 
 
 _desktop_cache = {}
@@ -200,7 +318,7 @@ def desktop_meta():
         return _desktop_cache["val"]
     sections, envs = {}, {"builtin_local": "Local"}
     try:
-        prefs = json.loads(files[0].read_text())["preferences"]["epitaxyPrefs"]
+        prefs = json.loads(files[0].read_text(encoding="utf-8"))["preferences"]["epitaxyPrefs"]
         for scope in prefs.get("dframe-group-scopes", {}).values():
             names = {g["id"]: g["name"] for g in scope.get("groups", [])}
             for sid, gid in scope.get("assignments", {}).items():
@@ -209,7 +327,7 @@ def desktop_meta():
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
     try:
-        for acct in json.loads(files[1].read_text())["byAccount"].values():
+        for acct in json.loads(files[1].read_text(encoding="utf-8"))["byAccount"].values():
             for pr in acct.get("presets", []):
                 envs[pr["id"]] = pr["name"]
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -230,7 +348,7 @@ def location_of(cwd, host_id):
     if host_id and re.fullmatch(r"local_[0-9a-f-]+", host_id):
         for f in (DESKTOP_DIR / "claude-code-sessions").glob(f"*/*/{host_id}.json"):
             try:
-                env = envs.get(json.loads(f.read_text()).get("envScopeId"), env)
+                env = envs.get(json.loads(f.read_text(encoding="utf-8")).get("envScopeId"), env)
             except (OSError, ValueError, AttributeError):
                 pass
             break
@@ -242,7 +360,7 @@ DEMO = "--demo" in sys.argv  # serve made-up sessions from demo/ (for screenshot
 
 def demo_sessions():
     now = time.time() * 1000
-    sessions = json.loads((HERE / "demo" / "sessions.json").read_text())
+    sessions = json.loads((HERE / "demo" / "sessions.json").read_text(encoding="utf-8"))
     for s in sessions:
         s["startedAt"] = now - s.pop("startedAgoMin") * 60_000
         s["updatedAt"] = now - s.pop("activeAgoMin") * 60_000
@@ -258,7 +376,7 @@ def asleep_desktop(known):
     out = []
     for f in (DESKTOP_DIR / "claude-code-sessions").glob("*/*/local_*.json"):
         try:
-            d = json.loads(f.read_text())
+            d = json.loads(f.read_text(encoding="utf-8"))
             if not isinstance(d, dict) or d.get("isArchived") or d.get("sessionId") in known or not d.get("cliSessionId"):
                 continue
         except (OSError, ValueError):
@@ -279,7 +397,7 @@ def load_sessions():
     sessions, raw = [], []
     for f in sorted(SESSIONS_DIR.glob("*.json")):
         try:
-            raw.append(json.loads(f.read_text()))
+            raw.append(json.loads(f.read_text(encoding="utf-8")))
         except (OSError, ValueError):
             continue
     raw += asleep_desktop({r.get("hostSessionId") for r in raw})
@@ -338,7 +456,7 @@ def load_sessions():
 
 
 def demo_usage(now):
-    d = json.loads((HERE / "demo" / "usage.json").read_text())
+    d = json.loads((HERE / "demo" / "usage.json").read_text(encoding="utf-8"))
     windows = []
     for w in d["windows"]:
         w = {**w, "resetsAt": now + w.pop("resetsInS")}
@@ -361,7 +479,7 @@ def demo_usage(now):
 def anyone_working():
     for f in SESSIONS_DIR.glob("*.json"):
         try:
-            if json.loads(f.read_text()).get("status") == "busy":
+            if json.loads(f.read_text(encoding="utf-8")).get("status") == "busy":
                 return True
         except (OSError, ValueError, AttributeError):
             continue
@@ -389,7 +507,7 @@ def orca_handle(s):
     if not os.path.exists(ORCA_BIN):
         return None
     try:
-        entries = json.loads(ORCA_HOOKS.read_text()).get("entries", {})
+        entries = json.loads(ORCA_HOOKS.read_text(encoding="utf-8")).get("entries", {})
     except (OSError, ValueError):
         return None
     pane = next((e for e in entries.values()
@@ -408,13 +526,41 @@ def orca_handle(s):
     return t and t.get("handle")
 
 
+def open_url(url):
+    """Hand a URL (http or claude://) to its registered app."""
+    if WIN:
+        os.startfile(url)
+    else:
+        subprocess.run(["open", url])
+
+
+def reveal_folder(s):
+    """Open the session's working folder in Explorer (Windows) or Finder (macOS)."""
+    path = s.get("cwd") or ""
+    if not path or SCRATCH in path or not os.path.isdir(path):
+        return "No folder to open"
+    if WIN:
+        os.startfile(path)  # a folder opens in Explorer
+        return "Opened in Explorer"
+    subprocess.run(["open", path])
+    return "Opened in Finder"
+
+
 def open_session(s):
     if (s["alive"] or s.get("asleep")) and s["entrypoint"] == "claude-desktop":
         if s.get("hostSessionId"):
-            subprocess.run(["open", f"claude://code/continue?session={s['hostSessionId']}&source=dashboard"])
+            open_url(f"claude://code/continue?session={s['hostSessionId']}&source=dashboard")
             return "Opened conversation in Claude Desktop"
-        subprocess.run(["open", "-a", "Claude"])
+        if WIN:
+            open_url("claude://")
+        else:
+            subprocess.run(["open", "-a", "Claude"])
         return "Focused Claude Desktop"
+    if WIN and s["alive"] and not s.get("headless"):  # headless bg jobs go on to Attach below
+        # No Orca and no tab scripting on Windows, and Windows won't let another process pull a window
+        # to the front, so only say where the session runs.
+        name = host_app(s["pid"])
+        return f"Running in {name}; switch to it there" if name else "Session is running but has no window to focus"
     handle = s["alive"] and orca_handle(s)
     if s["alive"] and not handle and s.get("jobId"):
         # Background job: open the terminal session it was parked from.
@@ -461,7 +607,8 @@ end tell''')
     if s["alive"] and s.get("jobId"):
         # Headless background job (runs inside the Claude daemon, no window): reuse the tab
         # a previous Attach opened, or attach to it in a new one.
-        cmd = f"claude attach {shlex.quote(s['jobId'])}"
+        argv = ["claude", "attach", s["jobId"]]
+        cmd = shlex.join(argv)
         tabs = load_attach_tabs()
         handle = tabs.get(s["jobId"])
         if handle and handle in orca_handles():
@@ -471,31 +618,33 @@ end tell''')
             subprocess.run([ORCA_BIN, "terminal", "switch", "--terminal", handle], capture_output=True)
             subprocess.run(["open", "-a", "Orca"])
             return "Switched to the attached Orca tab"
-        where, handle = launch_in_terminal(s["cwd"], cmd, s["name"])
+        where, handle = launch_in_terminal(s["cwd"], argv, s["name"])
         if handle:
             tabs[s["jobId"]] = handle
             save_attach_tabs(tabs)
         return f"Attached to background session in a new {where} tab"
     if s["alive"]:
         return "Session is running but has no window to focus"
-    where, _ = launch_in_terminal(s["cwd"], f"claude --resume {shlex.quote(s['sessionId'])}", s["name"])
+    where, _ = launch_in_terminal(s["cwd"], ["claude", "--resume", s["sessionId"]], s["name"])
     return f"Resumed in a new {where} tab"
 
 
 def load_attach_tabs():
     try:
-        return json.loads(ATTACH_TABS.read_text())
+        return json.loads(ATTACH_TABS.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 
 
 def save_attach_tabs(tabs):
     live = orca_handles()
-    ATTACH_TABS.write_text(json.dumps({j: h for j, h in tabs.items() if h in live}, indent=2))
+    ATTACH_TABS.write_text(json.dumps({j: h for j, h in tabs.items() if h in live}, indent=2), encoding="utf-8")
 
 
 def orca_handles():
-    out = subprocess.run([ORCA_BIN, "terminal", "list", "--json"], capture_output=True, text=True).stdout
+    if not os.path.exists(ORCA_BIN):  # no Orca (always on Windows)
+        return set()
+    out =subprocess.run([ORCA_BIN, "terminal", "list", "--json"], capture_output=True, text=True).stdout
     try:
         return {t["handle"] for t in json.loads(out)["result"]["terminals"]}
     except (ValueError, KeyError, TypeError):
@@ -518,9 +667,26 @@ def find_handle(obj):
     return None
 
 
-def launch_in_terminal(cwd, cmd, title):
-    """Run cmd in a new Orca tab (preferred), falling back to a Terminal.app window.
-    Returns (app used, Orca terminal handle or None)."""
+def win_terminal_argv(cwd, argv, title, wt):
+    """The command that runs argv in a new Windows Terminal tab (wt = its path), or None to use a console window.
+    wt splits its own command line at ';', so the title loses them."""
+    if not wt:
+        return None
+    return [wt, "-w", "0", "new-tab", "--title", title.replace(";", ","), "-d", cwd or str(HOME), "cmd", "/k", *argv]
+
+
+def launch_in_terminal(cwd, argv, title):
+    """Run argv in a new Orca tab (preferred), falling back to a Terminal.app window; on Windows, a
+    Windows Terminal tab, else a Command Prompt window. Returns (app used, Orca terminal handle or None)."""
+    if WIN:
+        # Popen quotes each argument with subprocess.list2cmdline; nothing is string-joined.
+        wt_argv = win_terminal_argv(cwd, argv, title, shutil.which("wt"))
+        if wt_argv:
+            subprocess.Popen(wt_argv)
+            return "Windows Terminal", None
+        subprocess.Popen(["cmd", "/k", *argv], cwd=cwd or None, creationflags=subprocess.CREATE_NEW_CONSOLE)
+        return "Command Prompt", None
+    cmd = shlex.join(argv)
     if os.path.exists(ORCA_BIN):
         r = subprocess.run([ORCA_BIN, "terminal", "create", "--worktree", f"path:{cwd}", "--title", title,
                             "--command", f"cd {shlex.quote(cwd)} && {cmd}", "--focus", "--json"],
@@ -542,7 +708,7 @@ def close_session(s):
     if not s["alive"]:
         (SESSIONS_DIR / f"{s['pid']}.json").unlink(missing_ok=True)
         return "Removed stale entry"
-    os.kill(s["pid"], signal.SIGTERM)
+    os.kill(s["pid"], signal.SIGTERM)  # on Windows this is TerminateProcess: a hard kill, no cleanup
     for _ in range(20):
         time.sleep(0.1)
         if not ps_info(s["pid"]):
@@ -566,7 +732,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path in ("/", "/index.html"):
-            html = (HERE / "index.html").read_text().replace("__TOKEN__", TOKEN)
+            html = (HERE / "index.html").read_text(encoding="utf-8").replace("__TOKEN__", TOKEN)
             self.send(200, html, "text/html; charset=utf-8")
         elif path == "/api/sessions":
             self.send(200, json.dumps(load_sessions()))
@@ -586,8 +752,10 @@ class Handler(BaseHTTPRequestHandler):
         if not s:
             return self.send(404, '{"error":"session not found"}')
         try:
-            if DEMO and parts[1] in ("open", "close"):
+            if DEMO and parts[1] in ("open", "close", "reveal"):
                 msg = f"Demo mode: would {parts[1]} {s['name']}"
+            elif parts[1] == "reveal":
+                msg = reveal_folder(s)
             elif parts[1] == "open":
                 msg = open_session(s)
             elif parts[1] == "close":
@@ -600,9 +768,14 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    if WIN:  # piped stdout (the wrapper app) uses the ANSI code page, which has no "→"
+        sys.stdout.reconfigure(errors="replace")
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     url = f"http://127.0.0.1:{PORT}"
-    print(f"Claude sessions dashboard{' (demo data)' if DEMO else ''} → {url}")
+    print(f"Claude sessions dashboard{' (demo data)' if DEMO else ''} → {url}", flush=True)
     if "--no-open" not in sys.argv:
-        subprocess.Popen(["open", url])
+        if WIN:
+            os.startfile(url)
+        else:
+            subprocess.Popen(["open", url])
     srv.serve_forever()
