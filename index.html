@@ -143,6 +143,9 @@
   .chev { color: var(--faint); transition: transform .3s var(--ease); }
   .group.collapsed .chev { transform: rotate(-90deg); }
   .group-name { font-family: var(--mono); font-size: 13px; font-weight: 600; color: var(--text); }
+  .reveal { display: inline-grid; place-items: center; width: 22px; height: 22px; margin: 0 -4px; border-radius: 6px;
+    color: var(--faint); transition: color .15s, background .15s; }
+  .reveal:hover, .reveal:focus-visible { color: var(--accent); background: var(--surface); outline: none; }
   .count { font-size: 11.5px; font-weight: 600; color: var(--muted); background: var(--surface); border: 1px solid var(--border);
     border-radius: 999px; padding: 0 7px; font-variant-numeric: tabular-nums; }
   .dots { display: flex; gap: 3px; }
@@ -339,6 +342,7 @@ const ICON = {
   expand: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 15 5 5 5-5M7 9l5-5 5 5"/></svg>',
 };
 
+const FILE_APP = /Windows/.test(navigator.userAgent) ? "Explorer" : "Finder";
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const ago = ms => {
@@ -535,8 +539,11 @@ function render() {
     const per = period(), proj = mode === "project" && per?.byProject.find(p => p.name === k);
     const cost = proj ? `<span class="group-cost" title="This project's share of ${spendDays === 1 ? "today" : `the last ${spendDays} days`}"><b>${fmtSpend(spendOf(proj))}</b> ${periodName().toLowerCase()}
         <span class="track"><i style="width:${spendOf(proj) / (spendOf(per) || 1) * 100}%"></i></span> ·</span>` : "";
+    // A project's sessions share its folder (except Desktop scratch chats), so any of them can reveal it.
+    const reveal = mode === "project" && items[0].cwd && k !== "Claude Desktop · scratch"
+      ? `<span class="reveal" role="button" tabindex="0" data-reveal="${items[0].pid}" title="Open in ${FILE_APP}" aria-label="Open ${esc(k)} in ${FILE_APP}">${ICON.folder}</span>` : "";
     const head = mode === "none" ? "" : `<button class="group-head" data-group="${esc(id)}" aria-expanded="${!collapsed.has(id)}">
-        ${ICON.chev}<span class="group-name">${esc(k)}</span><span class="count">${items.length}</span>
+        ${ICON.chev}<span class="group-name">${esc(k)}</span>${reveal}<span class="count">${items.length}</span>
         <span class="dots">${dots}</span>${cost}<span class="group-meta">active ${ago(Math.max(...items.map(s => s.updatedAt || 0)))}</span>
       </button>`;
     return `<section class="group ${mode !== "none" && collapsed.has(id) ? "collapsed" : ""}">${head}
@@ -594,7 +601,18 @@ async function load(force) {
 }
 
 /* ---------- Events ---------- */
+async function revealFolder(el) {
+  try {
+    const r = await fetch(`/api/reveal/${el.dataset.reveal}`, { method: "POST", headers: { "X-Token": TOKEN } });
+    const body = await r.json();
+    if (!r.ok || body.message === "No folder to open") toast(body.message || body.error || "Couldn't open the folder");
+  } catch (err) {
+    toast("Request failed: " + err.message);
+  }
+}
 document.getElementById("root").addEventListener("click", async e => {
+  const rev = e.target.closest("[data-reveal]");
+  if (rev) return revealFolder(rev);  // the icon sits inside the group header: don't collapse it
   const head = e.target.closest(".group-head");
   if (head) {  // Alt-click: give every group the state this one is switching to
     const on = !collapsed.has(head.dataset.group);
@@ -629,6 +647,8 @@ document.getElementById("root").addEventListener("click", async e => {
   if (act === "close") load(true);
 });
 document.addEventListener("keydown", e => {
+  const rev = (e.key === "Enter" || e.key === " ") && e.target.closest?.("[data-reveal]");
+  if (rev) { e.preventDefault(); return revealFolder(rev); }
   if (e.key === "Escape" && confirming.size) {
     confirming.clear();
     document.querySelectorAll(".card.confirming").forEach(c => c.classList.remove("confirming"));

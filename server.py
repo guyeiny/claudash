@@ -300,7 +300,9 @@ def project_of(cwd, entrypoint):
         return "Claude Desktop · scratch"
     home = str(HOME)
     # normcase: Windows paths compare case-insensitively (a no-op on macOS)
-    rel = cwd[len(home):].lstrip("/\\") if os.path.normcase(cwd).startswith(os.path.normcase(home)) else cwd
+    if not os.path.normcase(cwd).startswith(os.path.normcase(home)):
+        return cwd  # outside home (C:\src\… on Windows, /opt/… on macOS): the path itself, without "~"
+    rel = cwd[len(home):].lstrip("/\\")
     return "~" + os.sep + rel if rel else "~"
 
 
@@ -532,6 +534,18 @@ def open_url(url):
         subprocess.run(["open", url])
 
 
+def reveal_folder(s):
+    """Open the session's working folder in Explorer (Windows) or Finder (macOS)."""
+    path = s.get("cwd") or ""
+    if not path or SCRATCH in path or not os.path.isdir(path):
+        return "No folder to open"
+    if WIN:
+        os.startfile(path)  # a folder opens in Explorer
+        return "Opened in Explorer"
+    subprocess.run(["open", path])
+    return "Opened in Finder"
+
+
 def open_session(s):
     if (s["alive"] or s.get("asleep")) and s["entrypoint"] == "claude-desktop":
         if s.get("hostSessionId"):
@@ -738,8 +752,10 @@ class Handler(BaseHTTPRequestHandler):
         if not s:
             return self.send(404, '{"error":"session not found"}')
         try:
-            if DEMO and parts[1] in ("open", "close"):
+            if DEMO and parts[1] in ("open", "close", "reveal"):
                 msg = f"Demo mode: would {parts[1]} {s['name']}"
+            elif parts[1] == "reveal":
+                msg = reveal_folder(s)
             elif parts[1] == "open":
                 msg = open_session(s)
             elif parts[1] == "close":

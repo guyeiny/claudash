@@ -208,6 +208,10 @@ class WindowsProcessTests(unittest.TestCase):
         self.assertEqual(server.project_of(str(Path.home() / "code" / "x"), None), r"~\code\x")
         self.assertEqual(server.project_of(str(Path.home()).upper() + r"\y", None), r"~\y")
 
+    def test_project_of_outside_home_is_the_path(self):
+        outside = str(Path(Path.home().anchor) / "src" / "claudash")  # C:\src\claudash, /src/claudash
+        self.assertEqual(server.project_of(outside, None), outside)
+
 
 if __name__ == "__main__":
     unittest.main()
