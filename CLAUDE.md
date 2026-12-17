@@ -69,7 +69,7 @@
 ## Groups
 
 - Alt-clicking a group header applies that group's new collapsed/expanded state to every group (any grouping mode).
-- Project groups have a folder icon after the path (`.reveal`, a `span role="button"` because it sits inside the header `<button>`): it POSTs `/api/reveal/<pid>` for the group's first session, and `reveal_folder()` opens that session's cwd in Explorer (`os.startfile`) or Finder (`open`). None on the Desktop scratch group, whose sessions don't share a folder.
+- Project groups have an "Explorer" / "Finder" chip (folder icon + label, accent coloured so it stands out) after the path (`.reveal`, a `span role="button"` because it sits inside the header `<button>`): it POSTs `/api/reveal/<pid>` for the group's first session, and `reveal_folder()` opens that session's cwd in Explorer (`os.startfile`) or Finder (`open`). None on the Desktop scratch group, whose sessions don't share a folder.
 - Project names: `~` + the path relative to home; a folder outside home (`C:\src\…`) is its full path.
 
 ## Cards
