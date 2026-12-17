@@ -3,4 +3,7 @@ __pycache__/
 *.pyc
 .DS_Store
 build/
+win-app/bin/
+win-app/obj/
 usage-cache.json
+usage-fetch.log*

@@ -76,6 +76,7 @@ class PaceTests(unittest.TestCase):
         self.assertEqual([x["id"].rsplit(":", 1)[1] for x in usage.alerts([w], self.now)], ["pace"])
 
 
+@mock.patch.object(usage.sys, "platform", "darwin")  # the Keychain path; Windows reads a file (test_windows_port)
 class TokenTests(unittest.TestCase):
     def test_read_token_missing(self):
         run = lambda *a, **k: subprocess.CompletedProcess(a, 44, "", "not found")
@@ -119,6 +120,9 @@ class LimitsTests(unittest.TestCase):
             self.assertIn("Rate limited", got["error"])
             lim.get(now + 60, True)
             self.assertEqual(op.call_count, 1)
+        line = (self.cache.parent / "usage-fetch.log").read_text()
+        self.assertIn("http=429 retry-after=120", line)
+        self.assertNotIn("token=t ", line)  # only a hash of the token is written
 
     def test_limits_fetch_ok_saves_cache(self):
         now = time.time()

@@ -318,8 +318,7 @@ let spendDays = [1, 7, 30].includes(store.get("spendDays")) ? store.get("spendDa
 const period = () => usageData?.spend.periods?.[spendDays];
 const periodName = () => spendDays === 1 ? "Today" : spendDays + " days";
 const periodBtn = () => `<button class="period" data-period title="Click to switch between today, 7 and 30 days">${periodName()}</button>`;
-let limitView = store.get("limitView", "used");  // limits as "used" or "remaining" percent; the Mac app's menu bar follows it
-const tellApp = () => window.webkit?.messageHandlers?.limitView?.postMessage(limitView);
+let limitView = store.get("limitView", "used");  // limits as "used" or "remaining" percent
 let spendUnit = store.get("spendUnit", "cost");  // sidebar spend and project headers in "cost" ($) or "tokens"
 
 const ICON = {
@@ -655,11 +654,10 @@ document.getElementById("usage").addEventListener("click", e => {
   const b = e.target.closest("button[data-unit], button[data-period], button[data-limit]");
   if (!b) return;
   if (b.dataset.unit) { spendUnit = b.dataset.unit; store.set("spendUnit", spendUnit); }
-  else if (b.dataset.limit) { limitView = b.dataset.limit; store.set("limitView", limitView); tellApp(); }
+  else if (b.dataset.limit) { limitView = b.dataset.limit; store.set("limitView", limitView); }
   else { spendDays = { 1: 7, 7: 30 }[spendDays] || 1; store.set("spendDays", spendDays); }
   renderUsage(); if (mode === "project") render();
 });
-tellApp();
 document.getElementById("asleep").addEventListener("click", () => {
   showAsleep = !showAsleep; syncAsleep(); render();
 });

@@ -7,6 +7,25 @@ import UserNotifications
 
 let appName = "Claude Sessions Dashboard"
 
+// The gauge with two small lines beside it, percent over countdown, spaced like the menu bar's network meters:
+// lines 10 pt apart, centred on the bar. Template, so macOS tints it.
+func usageIcon(top: String, bottom: String) -> NSImage {
+    let gauge = menuBarIcon(), h = NSStatusBar.system.thickness
+    let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold),
+                                                .foregroundColor: NSColor.black]
+    let t = top as NSString, b = bottom as NSString
+    let textW = ceil(max(t.size(withAttributes: attrs).width, b.size(withAttributes: attrs).width))
+    let img = NSImage(size: NSSize(width: gauge.size.width + 3 + textW, height: h), flipped: false) { _ in
+        gauge.draw(in: NSRect(x: 0, y: (h - gauge.size.height) / 2, width: gauge.size.width, height: gauge.size.height))
+        let x = gauge.size.width + 3, upper = h / 2 - 1.5
+        t.draw(at: NSPoint(x: x, y: upper), withAttributes: attrs)
+        b.draw(at: NSPoint(x: x, y: upper - 10), withAttributes: attrs)
+        return true
+    }
+    img.isTemplate = true
+    return img
+}
+
 // Menubar icon: a one-colour half gauge (three bands, needle, hub) echoing the app icon. Template, so macOS tints it.
 func menuBarIcon() -> NSImage {
     let img = NSImage(size: NSSize(width: 20, height: 16), flipped: false) { _ in
@@ -46,20 +65,18 @@ func freePort() -> Int {
     return Int(UInt16(bigEndian: addr.sin_port))
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
     var window: NSWindow!
     var webView: WKWebView!
     var server: Process?
     var url: URL!
     var statusItem: NSStatusItem!
-    var lastUsage: [String: Any]?
     var hotKey: EventHotKeyRef?
 
     func applicationDidFinishLaunching(_ note: Notification) {
         buildMenu()
         setupStatusItem()
         let config = WKWebViewConfiguration()
-        config.userContentController.add(self, name: "limitView")  // the page's Remaining / Used switch
         webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -173,18 +190,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         }.resume()
     }
 
-    func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
-        UserDefaults.standard.set(message.body as? String == "remaining", forKey: "limitRemaining")
-        showUsage(lastUsage)
-    }
-
     func showUsage(_ obj: [String: Any]?) {
-        lastUsage = obj
-        let remaining = UserDefaults.standard.bool(forKey: "limitRemaining")
-        let pcts = ((obj?["windows"] as? [[String: Any]]) ?? []).prefix(2).compactMap { ($0["pct"] as? NSNumber)?.intValue }
-            .map { remaining ? max(0, 100 - $0) : $0 }
-        let title = pcts.isEmpty || obj?["error"] is String ? "" : pcts.map { "\($0)%" }.joined(separator: " · ")
-        statusItem.button?.title = title.isEmpty ? "" : " " + title
+        // 5-hour window only: percent left over the time until it resets, stacked like a network meter.
+        let w = ((obj?["windows"] as? [[String: Any]]) ?? []).first { $0["id"] as? String == "five_hour" }
+        var image = menuBarIcon()
+        if let p = (w?["pct"] as? NSNumber)?.intValue, !(obj?["error"] is String) {
+            var left = ""
+            if let r = (w?["resetsAt"] as? NSNumber)?.doubleValue {
+                let s = max(0, Int(r - Date().timeIntervalSince1970)), h = s / 3600, m = s % 3600 / 60
+                left = h > 0 ? "\(h)h \(m)m" : "\(m)m"
+            }
+            image = usageIcon(top: "\(max(0, 100 - p))%", bottom: left)
+        }
+        statusItem.button?.image = image
         for a in (obj?["alerts"] as? [[String: Any]]) ?? [] { notify(a) }
     }
 

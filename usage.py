@@ -2,9 +2,13 @@
 
 Stdlib only. Costs are API-equivalent estimates from PRICES, not the subscription bill.
 """
+import base64
+import hashlib
 import json
+import os
 import re
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -170,13 +174,122 @@ NO_LOGIN = "No Claude Code CLI login found — run `claude` in Terminal and sign
 EXPIRED = "Claude Code CLI login expired — run `claude` in Terminal to renew it"
 THRESHOLDS = (50, 75, 90)
 GAP_WORKING, GAP_IDLE, BACKOFF, PROFILE_EVERY = 300, 900, 600, DAY
+LOG_MAX = 256 * 1024  # usage-fetch.log rolls over to .old past this
 
 
 class LoginError(Exception):
     pass
 
 
-def read_token(run=subprocess.run):
+CREDENTIALS = Path.home() / ".claude" / ".credentials.json"  # Claude Code's login file on Windows
+
+
+def pick_desktop_token(cache, now_ms):
+    """From Claude Desktop's decrypted token cache ({"acct:…:<url>:<scopes>": {token, expiresAt, …}}),
+    the unexpired token that can read usage: needs user:profile; prefer Claude Code's own, then the longest-lived."""
+    best = None
+    for key, v in (cache or {}).items():
+        if not isinstance(v, dict) or not v.get("token") or (v.get("expiresAt") or 0) <= now_ms:
+            continue
+        scopes = key.rsplit(":https://api.anthropic.com:", 1)[-1].split()
+        if "user:profile" not in scopes:
+            continue
+        rank = ("user:sessions:claude_code" in scopes, v["expiresAt"])
+        if best is None or rank > best[0]:
+            best = (rank, v["token"])
+    return best and best[1]
+
+
+def win_desktop_dirs(env=os.environ):
+    """Claude Desktop's data folder: the Store build's Claude-Data\\claude_<id>, else %APPDATA%\\Claude."""
+    local = Path(env.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    roaming = Path(env.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+    return sorted(local.glob("Claude-Data/claude_*")) + [roaming / "Claude"]
+
+
+def _dpapi(data):
+    import ctypes
+    from ctypes import wintypes as w
+
+    class Blob(ctypes.Structure):
+        _fields_ = [("cbData", w.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+    buf = ctypes.create_string_buffer(data, len(data))
+    inp, out = Blob(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))), Blob()
+    if not ctypes.windll.crypt32.CryptUnprotectData(ctypes.byref(inp), None, None, None, None, 0, ctypes.byref(out)):
+        raise OSError("CryptUnprotectData failed")
+    try:
+        return ctypes.string_at(out.pbData, out.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(out.pbData)
+
+
+def _aes_gcm_decrypt(key, nonce, ct, tag):
+    """AES-256-GCM through Windows CNG (bcrypt.dll): the stdlib has no AES."""
+    import ctypes
+    from ctypes import wintypes as w
+
+    class AuthInfo(ctypes.Structure):  # BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO
+        _fields_ = [("cbSize", w.ULONG), ("dwInfoVersion", w.ULONG), ("pbNonce", ctypes.c_void_p), ("cbNonce", w.ULONG),
+                    ("pbAuthData", ctypes.c_void_p), ("cbAuthData", w.ULONG), ("pbTag", ctypes.c_void_p), ("cbTag", w.ULONG),
+                    ("pbMacContext", ctypes.c_void_p), ("cbMacContext", w.ULONG), ("cbAAD", w.ULONG),
+                    ("cbData", ctypes.c_ulonglong), ("dwFlags", w.ULONG)]
+    b = ctypes.windll.bcrypt
+    alg, h = ctypes.c_void_p(), ctypes.c_void_p()
+    if b.BCryptOpenAlgorithmProvider(ctypes.byref(alg), "AES", None, 0):
+        raise OSError("BCryptOpenAlgorithmProvider failed")
+    try:
+        mode = ctypes.create_unicode_buffer("ChainingModeGCM")
+        if b.BCryptSetProperty(alg, "ChainingMode", mode, ctypes.sizeof(mode), 0) or \
+                b.BCryptGenerateSymmetricKey(alg, ctypes.byref(h), None, 0, key, len(key), 0):
+            raise OSError("AES-GCM setup failed")
+        nb, tb = ctypes.create_string_buffer(nonce, len(nonce)), ctypes.create_string_buffer(tag, len(tag))
+        info = AuthInfo(ctypes.sizeof(AuthInfo), 1, ctypes.cast(nb, ctypes.c_void_p), len(nonce), None, 0,
+                        ctypes.cast(tb, ctypes.c_void_p), len(tag))
+        out, n = ctypes.create_string_buffer(max(len(ct), 1)), w.ULONG()
+        status = b.BCryptDecrypt(h, ct, len(ct), ctypes.byref(info), None, 0, out, len(ct), ctypes.byref(n), 0)
+        b.BCryptDestroyKey(h)
+        if status:
+            raise OSError(f"BCryptDecrypt {status & 0xffffffff:#x}")
+        return out.raw[:n.value]
+    finally:
+        b.BCryptCloseAlgorithmProvider(alg, 0)
+
+
+def win_desktop_token(dirs=None, now_ms=None):
+    """Claude Desktop's own login, for a machine signed in only through Desktop. It keeps its tokens in
+    config.json "oauth:tokenCacheV2" (older: "oauth:tokenCache"), sealed by Electron safeStorage:
+    base64("v10" + 12-byte nonce + AES-256-GCM ciphertext + 16-byte tag), the key DPAPI-wrapped in
+    "Local State" os_crypt.encrypted_key. Only the current Windows user can unwrap it, with no prompt."""
+    now_ms = now_ms or time.time() * 1000
+    for d in dirs or win_desktop_dirs():
+        try:
+            wrapped = base64.b64decode(json.loads((d / "Local State").read_text(encoding="utf-8"))["os_crypt"]["encrypted_key"])
+            if not wrapped.startswith(b"DPAPI"):
+                continue
+            key = _dpapi(wrapped[5:])
+            cfg = json.loads((d / "config.json").read_text(encoding="utf-8"))
+            for name in ("oauth:tokenCacheV2", "oauth:tokenCache"):
+                raw = base64.b64decode(cfg.get(name) or "")
+                if raw[:3] != b"v10":
+                    continue
+                tok = pick_desktop_token(json.loads(_aes_gcm_decrypt(key, raw[3:15], raw[15:-16], raw[-16:])), now_ms)
+                if tok:
+                    return tok
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return None
+
+
+def read_token(run=subprocess.run, creds=None, desktop=None):
+    if sys.platform == "win32":  # no Keychain: the CLI's plain JSON file, else Claude Desktop's sealed cache
+        try:
+            return json.loads((creds or CREDENTIALS).read_text(encoding="utf-8"))["claudeAiOauth"]["accessToken"]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        tok = (desktop or win_desktop_token)()
+        if tok:
+            return tok
+        raise LoginError(NO_LOGIN)
     # `security` is already trusted by Claude Code's Keychain item, so this never shows a prompt.
     try:
         r = run(["/usr/bin/security", "find-generic-password", "-s", "Claude Code-credentials", "-w"],
@@ -256,7 +369,7 @@ class Limits:
     def __init__(self, cache, read=read_token):
         self.cache, self.read, self.lock, self.error = Path(cache), read, threading.Lock(), None
         try:
-            self.state = json.loads(self.cache.read_text())
+            self.state = json.loads(self.cache.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             self.state = {}
 
@@ -266,8 +379,20 @@ class Limits:
         with urllib.request.urlopen(req, timeout=15) as r:
             return json.loads(r.read())
 
+    def _log(self, now, token, outcome):
+        # One line per fetch, so a long 429 streak can be traced. The token only as a short hash, never itself.
+        log = self.cache.with_name("usage-fetch.log")
+        fp = hashlib.sha256(token.encode()).hexdigest()[:8] if token else "-"
+        try:
+            if log.exists() and log.stat().st_size > LOG_MAX:
+                log.replace(log.with_suffix(".log.old"))
+            with log.open("a", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(now))} token={fp} {outcome}\n")
+        except OSError:
+            pass
+
     def _refresh(self, now):
-        s = self.state
+        s, token = self.state, None
         try:
             token = self.read()
             s["usage"], s["fetchedAt"], s["blockedUntil"], self.error = self._get("usage", token), now, None, None
@@ -277,10 +402,13 @@ class Limits:
                     s["profile"] = self._get("profile", token)
                 except Exception:
                     pass
+            self._log(now, token, "ok")
         except LoginError as e:
             self.error = str(e)
+            self._log(now, token, "no-login")
             s["blockedUntil"] = now + GAP_WORKING  # don't run `security` on every page poll
         except urllib.error.HTTPError as e:
+            self._log(now, token, f"http={e.code} retry-after={e.headers.get('Retry-After')}")
             if e.code == 429:
                 try:
                     after = float(e.headers.get("Retry-After") or BACKOFF)
@@ -292,11 +420,12 @@ class Limits:
             else:
                 self.error = EXPIRED if e.code == 401 else f"Usage API error (HTTP {e.code})"
                 s["blockedUntil"] = now + GAP_WORKING
-        except Exception:  # network, bad JSON, http.client errors: keep the cached values
+        except Exception as e:  # network, bad JSON, http.client errors: keep the cached values
+            self._log(now, token, f"error={type(e).__name__}")
             self.error = "Couldn't refresh"
             s["blockedUntil"] = now + GAP_WORKING
         try:
-            self.cache.write_text(json.dumps(s))
+            self.cache.write_text(json.dumps(s), encoding="utf-8")
         except OSError:
             pass
 
