@@ -2,6 +2,7 @@
 
 Stdlib only. Costs are API-equivalent estimates from PRICES, not the subscription bill.
 """
+import hashlib
 import json
 import re
 import subprocess
@@ -170,6 +171,7 @@ NO_LOGIN = "No Claude Code CLI login found — run `claude` in Terminal and sign
 EXPIRED = "Claude Code CLI login expired — run `claude` in Terminal to renew it"
 THRESHOLDS = (50, 75, 90)
 GAP_WORKING, GAP_IDLE, BACKOFF, PROFILE_EVERY = 300, 900, 600, DAY
+LOG_MAX = 256 * 1024  # usage-fetch.log rolls over to .old past this
 
 
 class LoginError(Exception):
@@ -266,8 +268,20 @@ class Limits:
         with urllib.request.urlopen(req, timeout=15) as r:
             return json.loads(r.read())
 
+    def _log(self, now, token, outcome):
+        # One line per fetch, so a long 429 streak can be traced. The token only as a short hash, never itself.
+        log = self.cache.with_name("usage-fetch.log")
+        fp = hashlib.sha256(token.encode()).hexdigest()[:8] if token else "-"
+        try:
+            if log.exists() and log.stat().st_size > LOG_MAX:
+                log.replace(log.with_suffix(".log.old"))
+            with log.open("a") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(now))} token={fp} {outcome}\n")
+        except OSError:
+            pass
+
     def _refresh(self, now):
-        s = self.state
+        s, token = self.state, None
         try:
             token = self.read()
             s["usage"], s["fetchedAt"], s["blockedUntil"], self.error = self._get("usage", token), now, None, None
@@ -277,10 +291,13 @@ class Limits:
                     s["profile"] = self._get("profile", token)
                 except Exception:
                     pass
+            self._log(now, token, "ok")
         except LoginError as e:
             self.error = str(e)
+            self._log(now, token, "no-login")
             s["blockedUntil"] = now + GAP_WORKING  # don't run `security` on every page poll
         except urllib.error.HTTPError as e:
+            self._log(now, token, f"http={e.code} retry-after={e.headers.get('Retry-After')}")
             if e.code == 429:
                 try:
                     after = float(e.headers.get("Retry-After") or BACKOFF)
@@ -292,7 +309,8 @@ class Limits:
             else:
                 self.error = EXPIRED if e.code == 401 else f"Usage API error (HTTP {e.code})"
                 s["blockedUntil"] = now + GAP_WORKING
-        except Exception:  # network, bad JSON, http.client errors: keep the cached values
+        except Exception as e:  # network, bad JSON, http.client errors: keep the cached values
+            self._log(now, token, f"error={type(e).__name__}")
             self.error = "Couldn't refresh"
             s["blockedUntil"] = now + GAP_WORKING
         try:
